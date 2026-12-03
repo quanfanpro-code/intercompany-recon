@@ -151,11 +151,20 @@ def preflight(directory, company_map: Optional[dict] = None) -> dict:
     )
     files = []
     for item, meta in zip(data["files"], data["metas"]):
+        structure = meta.get("structure", {})
         files.append({
             "file": item.name,
             "company": item.company,
             "amount_fields": meta["amount_fields"],
             "rows": len([row for row in data["rows"] if row.src_file == str(item.path)]),
+            "structure": {
+                "header_type": structure.get("header_type"),
+                "first_data_row": structure.get("first_data_row"),
+                "boundary": structure.get("boundary"),
+                "merged_ranges": list(structure.get("merged_ranges", {}).keys()),
+                "repeated_headers": structure.get("repeated_headers", []),
+                "warnings": structure.get("warnings", []),
+            },
         })
     return {
         "files": files,
@@ -213,7 +222,7 @@ def main() -> None:
     except (ReconError, ValueError, OSError) as exc:
         parser.exit(1, f"核对未完成：{exc}\n")
     print(f"报告已生成：{args.out}")
-    print("请先查看『06 数据校验』，再查看逐户核对结果。")
+    print("请先查看『00 结论总览』和『01 待处理清单』，再按需查看其他工作表。")
 
 
 if __name__ == "__main__":

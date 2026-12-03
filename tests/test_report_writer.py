@@ -12,8 +12,8 @@ from tests.test_reconciliation import summary_row
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SHEETS = [
-    "00 说明", "01 往来汇总表", "02 科目余额汇总表",
-    "03 关联往来核对表", "04 差异明细", "05 抵销汇总", "06 数据校验",
+    "00 结论总览", "01 待处理清单", "02 逐户核对", "03 科目构成",
+    "04 数据校验", "05 计算明细", "06 来源追溯",
 ]
 
 
@@ -44,19 +44,22 @@ class ReportWriterTests(unittest.TestCase):
     def test_empty_reconciliation_still_writes_seven_sheets(self):
         wb = save_and_load(empty_data())
         self.assertEqual(wb.sheetnames, SHEETS)
-        self.assertIn("未发现", wb["00 说明"]["A5"].value)
+        self.assertIn("没有需要核查的往来差异", wb["00 结论总览"]["A5"].value)
 
     def test_formulas_and_complete_source_references_are_written(self):
         wb = save_and_load(batch_data())
-        party = wb["01 往来汇总表"]
-        recon = wb["03 关联往来核对表"]
+        party = wb["06 来源追溯"]
+        recon = wb["05 计算明细"]
         self.assertEqual(recon["A5"].value, "期末")
         self.assertEqual(recon["D5"].value, "金额相符")
         self.assertTrue(str(recon["E5"].value).startswith("=MAX(SUM("))
         self.assertEqual(recon["L5"].value, "=J5+K5")
+        start = next(row for row in range(1, party.max_row + 1) if party.cell(row, 1).value == "完整来源明细行")
+        end = next(row for row in range(start + 1, party.max_row + 1) if party.cell(row, 1).value == "公司层控制数")
         sources = [
-            (party.cell(row, 13).value, party.cell(row, 14).value, party.cell(row, 15).value)
-            for row in range(5, party.max_row + 1)
+            (party.cell(row, 5).value, party.cell(row, 6).value, party.cell(row, 7).value)
+            for row in range(start + 2, end)
+            if str(party.cell(row, 1).value or "").startswith("S")
         ]
         self.assertEqual(len(sources), 2)
         self.assertTrue(all(all(value is not None for value in source) for source in sources))
@@ -68,13 +71,13 @@ class ReportWriterTests(unittest.TestCase):
         data["quality"] = "受限"
         data["issues"].append({"kind": "ambiguous_party", "company": "示例甲公司", "raw_party": "歧义名称"})
         wb = save_and_load(data)
-        text = "\n".join(str(cell.value) for row in wb["00 说明"].iter_rows() for cell in row if cell.value)
+        text = "\n".join(str(cell.value) for row in wb["00 结论总览"].iter_rows() for cell in row if cell.value)
         self.assertIn("受限", text)
         self.assertNotIn("直接依据", text)
 
     def test_both_scopes_have_separate_rows_and_formula_columns(self):
         wb = save_and_load(batch_data("both"))
-        recon = wb["03 关联往来核对表"]
+        recon = wb["05 计算明细"]
         self.assertEqual([recon["A5"].value, recon["A6"].value], ["期初", "期末"])
         self.assertIn("$I$", recon["E5"].value)
         self.assertIn("$L$", recon["E6"].value)
@@ -93,8 +96,8 @@ class ReportWriterTests(unittest.TestCase):
         data = empty_data()
         data.update(summary=summary, recon=recon)
         wb = save_and_load(data)
-        self.assertEqual(wb["03 关联往来核对表"]["D5"].value, "金额相符、科目不同")
-        self.assertEqual(wb["04 差异明细"]["B5"].value, "金额相符、科目不同")
+        self.assertEqual(wb["05 计算明细"]["D5"].value, "金额相符、科目不同")
+        self.assertEqual(wb["03 科目构成"]["B5"].value, "金额相符、科目不同")
 
 
 if __name__ == "__main__":

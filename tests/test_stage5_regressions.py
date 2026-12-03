@@ -31,8 +31,8 @@ class StageFiveRegressionTests(unittest.TestCase):
         data = empty_data()
         data.update(summary=summary, recon=recon)
         wb = save_and_load(data)
-        self.assertIn("MAX(SUM(", wb["03 关联往来核对表"][claim_cell].value)
-        self.assertIn("MAX(-SUM(", wb["03 关联往来核对表"][debt_cell].value)
+        self.assertIn("MAX(SUM(", wb["05 计算明细"][claim_cell].value)
+        self.assertIn("MAX(-SUM(", wb["05 计算明细"][debt_cell].value)
 
     def test_one_workbook_can_contain_multiple_group_companies(self):
         data = build(

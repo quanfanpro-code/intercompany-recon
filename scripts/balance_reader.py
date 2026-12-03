@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import openpyxl
+from openpyxl.utils import get_column_letter
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,75 @@ def parse_dims(value: str) -> Dict[str, str]:
         if key.strip() and item.strip():
             dims[key.strip()] = item.strip()
     return dims
+
+
+def analyze_balance_structure(ws) -> dict:
+    header_row, first_data_row, columns, metadata = locate_headers(ws)
+    code_col = columns["code"]
+    header_keys = [_header_key(ws.cell(header_row, col).value) for col in range(1, ws.max_column + 1)]
+    sub_keys = [_header_key(ws.cell(header_row + 1, col).value) for col in range(1, ws.max_column + 1)]
+    has_sub = any(key in _AMOUNT_SIDES for key in sub_keys)
+
+    merged_ranges = {}
+    for merged in ws.merged_cells.ranges:
+        anchor = f"{get_column_letter(merged.min_col)}{merged.min_row}"
+        merged_ranges[str(merged)] = {
+            "anchor": anchor,
+            "start_row": merged.min_row,
+            "start_col": merged.min_col,
+            "end_row": merged.max_row,
+            "end_col": merged.max_col,
+            "rows": merged.max_row - merged.min_row + 1,
+            "cols": merged.max_col - merged.min_col + 1,
+        }
+
+    header_cells = []
+    field_by_col = {col: field_name for field_name, col in columns.items()}
+    for col in range(1, ws.max_column + 1):
+        header_cells.append({
+            "coordinate": f"{get_column_letter(col)}{header_row}",
+            "text": ws.cell(header_row, col).value,
+            "field": field_by_col.get(col, ""),
+        })
+
+    repeated_headers = []
+    continuation_rows = []
+    warnings = []
+    conflicts = []
+    for row in range(first_data_row, ws.max_row + 1):
+        if str(ws.cell(row, code_col).value or "").strip() != "科目编码":
+            continue
+        repeated_headers.append(row)
+        current = [_header_key(ws.cell(row, col).value) for col in range(1, ws.max_column + 1)]
+        current_sub = [_header_key(ws.cell(row + 1, col).value) for col in range(1, ws.max_column + 1)] if has_sub else []
+        if current != header_keys or (has_sub and current_sub != sub_keys):
+            conflicts.append({
+                "row": row,
+                "message": f"第 {row} 行表头与首次表头不一致，不能按同一续表读取",
+            })
+            continue
+        continuation_rows.append(row)
+        if has_sub:
+            continuation_rows.append(row + 1)
+        warnings.append(f"第 {row} 行与首次表头一致，按续表跳过表头")
+
+    if conflicts:
+        detail = conflicts[0]
+        raise ValueError(f"结构冲突：{detail['message']}；请确认是局部结构变化还是另一张表")
+    return {
+        "boundary": f"A1:{ws.cell(ws.max_row, ws.max_column).coordinate}",
+        "header_row": header_row,
+        "header_type": "double" if has_sub else "single",
+        "first_data_row": first_data_row,
+        "header_cells": header_cells,
+        "merged_ranges": merged_ranges,
+        "candidate_count": 1 + len(repeated_headers),
+        "repeated_headers": repeated_headers,
+        "continuation_rows": continuation_rows,
+        "warnings": warnings,
+        "conflicts": conflicts,
+        **metadata,
+    }
 
 
 def locate_headers(ws) -> Tuple[int, int, Dict[str, int], dict]:
@@ -173,16 +243,25 @@ def load_balance_table(source, company: str = "", source_name: str = "") -> Tupl
     formula_wb = _load_workbook(source, data_only=False)
 
     candidates = []
+    structure_errors = []
     for ws in wb.worksheets:
         try:
             layout = locate_headers(ws)
-        except ValueError:
+            layout[3]["structure"] = analyze_balance_structure(ws)
+        except ValueError as exc:
+            structure_errors.append(str(exc))
             continue
         candidates.append((ws, layout))
+    if any(error.startswith("结构冲突") for error in structure_errors):
+        conflict = next(error for error in structure_errors if error.startswith("结构冲突"))
+        wb.close()
+        formula_wb.close()
+        raise ValueError(conflict)
     if not candidates:
         wb.close()
         formula_wb.close()
-        raise ValueError(f"{source_name}：未找到可识别的科目余额表")
+        detail = structure_errors[0] if structure_errors else "未找到可识别的科目余额表"
+        raise ValueError(f"{source_name}：{detail}")
     if len(candidates) > 1:
         wb.close()
         formula_wb.close()
@@ -196,7 +275,10 @@ def load_balance_table(source, company: str = "", source_name: str = "") -> Tupl
         raise ValueError(f"{source_name}：无法确定公司，请确认文件名与公司的对应关系")
 
     rows = []
+    continuation_rows = set(metadata["structure"]["continuation_rows"])
     for row in range(first_data_row, ws.max_row + 1):
+        if row in continuation_rows:
+            continue
         code = ws.cell(row, columns["code"]).value
         name = ws.cell(row, columns["name"]).value
         if code is None or not str(code).strip() or str(name or "").strip() in ("合计", "总计"):
